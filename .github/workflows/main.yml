@@ -1,44 +1,165 @@
-name: Build and Deploy to EC2 with EFS
+
+name: Build and Deploy Tickets App S6
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tickets-app-ec2
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build and Push Docker Image
-        run: |
-          docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/tickets-app:latest .
-          docker push ${{ secrets.DOCKERHUB_USERNAME }}/tickets-app:latest
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/tickets-app:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/tickets-app:${{ github.sha }}
 
-      - name: Deploy to EC2 with EFS mount
-        uses: appleboy/ssh-action@v0.1.10
+      - name: Deploy to EC2
+        uses: appleboy/ssh-action@v1.2.0
+
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+          AWS_BUCKET: ${{ secrets.AWS_BUCKET }}
+
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_API_CLIENT_ID: ${{ secrets.AZURE_API_CLIENT_ID }}
+          AZURE_POSTMAN_CLIENT_ID: ${{ secrets.AZURE_POSTMAN_CLIENT_ID }}
+          AZURE_ALLOWED_USER_ID: ${{ secrets.AZURE_ALLOWED_USER_ID }}
+          AZURE_B2C_DOMAIN: ${{ secrets.AZURE_B2C_DOMAIN }}
+          AZURE_B2C_TENANT_DOMAIN: ${{ secrets.AZURE_B2C_TENANT_DOMAIN }}
+          AZURE_B2C_POLICY: ${{ secrets.AZURE_B2C_POLICY }}
+
+          IMAGE_TAG: ${{ github.sha }}
+
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.USER_SERVER }}
           key: ${{ secrets.EC2_SSH_KEY }}
+          fingerprint: ${{ secrets.EC2_SSH_FINGERPRINT }}
+
+          command_timeout: 15m
+
+          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,AWS_BUCKET,AZURE_TENANT_ID,AZURE_API_CLIENT_ID,AZURE_POSTMAN_CLIENT_ID,AZURE_ALLOWED_USER_ID,AZURE_B2C_DOMAIN,AZURE_B2C_TENANT_DOMAIN,AZURE_B2C_POLICY,IMAGE_TAG
+
           script: |
-            echo ${{ secrets.DOCKERHUB_TOKEN }} | docker login -u ${{ secrets.DOCKERHUB_USERNAME }} --password-stdin
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/tickets-app:latest
-            docker stop tickets-app || true
-            docker rm tickets-app || true
-            docker run -d \
+            set -eu
+
+            echo "===== VERIFY ENVIRONMENT ====="
+
+            test -n "$DOCKERHUB_USERNAME"
+            test -n "$DOCKERHUB_TOKEN"
+            test -n "$AWS_BUCKET"
+            test -n "$AZURE_TENANT_ID"
+            test -n "$AZURE_API_CLIENT_ID"
+            test -n "$AZURE_POSTMAN_CLIENT_ID"
+            test -n "$AZURE_ALLOWED_USER_ID"
+            test -n "$AZURE_B2C_DOMAIN"
+            test -n "$AZURE_B2C_TENANT_DOMAIN"
+            test -n "$AZURE_B2C_POLICY"
+
+            echo "===== VERIFY EFS ====="
+
+            if ! mountpoint -q /mnt/efs; then
+              sudo mount /mnt/efs
+            fi
+
+            mountpoint -q /mnt/efs
+            test "$(findmnt -n -o FSTYPE /mnt/efs)" = "nfs4"
+            sudo test -d /mnt/efs/tickets-s6
+
+            echo "===== VERIFY AWS IAM ====="
+
+            aws sts get-caller-identity
+            aws s3 ls "s3://$AWS_BUCKET/"
+
+            echo "===== DOWNLOAD DOCKER IMAGE ====="
+
+            printf '%s\n' "$DOCKERHUB_TOKEN" | \
+              sudo docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+            IMAGE="$DOCKERHUB_USERNAME/tickets-app:$IMAGE_TAG"
+
+            sudo docker pull "$IMAGE"
+            sudo docker logout
+
+            echo "===== VERIFY EFS PERMISSIONS ====="
+
+            sudo docker run --rm \
+              --entrypoint sh \
+              --mount type=bind,source=/mnt/efs/tickets-s6,target=/app/efs \
+              "$IMAGE" \
+              -c 'test -w /app/efs'
+
+            echo "===== REMOVE PREVIOUS CONTAINER ====="
+
+            sudo docker rm -f tickets-app || true
+
+            echo "===== START TICKETS APP ====="
+
+            sudo --preserve-env=AWS_BUCKET,AZURE_TENANT_ID,AZURE_API_CLIENT_ID,AZURE_POSTMAN_CLIENT_ID,AZURE_ALLOWED_USER_ID,AZURE_B2C_DOMAIN,AZURE_B2C_TENANT_DOMAIN,AZURE_B2C_POLICY \
+              docker run -d \
               --name tickets-app \
-              -v /mnt/efs:/app/efs \
+              --restart unless-stopped \
               -p 8080:8080 \
-              -e AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID }} \
-              -e AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }} \
-              -e AWS_SESSION_TOKEN=${{ secrets.AWS_SESSION_TOKEN }} \
-              -e AWS_BUCKET=${{ secrets.AWS_BUCKET }} \
-              ${{ secrets.DOCKERHUB_USERNAME }}/tickets-app:latest
+              --memory=512m \
+              --mount type=bind,source=/mnt/efs/tickets-s6,target=/app/efs \
+              -e AWS_REGION=us-east-1 \
+              -e AWS_BUCKET \
+              -e EFS_PATH=/app/efs \
+              -e AZURE_TENANT_ID \
+              -e AZURE_API_CLIENT_ID \
+              -e AZURE_POSTMAN_CLIENT_ID \
+              -e AZURE_ALLOWED_USER_ID \
+              -e AZURE_B2C_DOMAIN \
+              -e AZURE_B2C_TENANT_DOMAIN \
+              -e AZURE_B2C_POLICY \
+              "$IMAGE"
+
+            echo "===== VERIFY APPLICATION ====="
+
+            for i in $(seq 1 45); do
+
+              CODE=$(curl -s --max-time 3 \
+                -o /dev/null \
+                -w '%{http_code}' \
+                http://localhost:8080/api/tickets/estadisticas || true)
+
+              if [ "$CODE" = "401" ]; then
+                echo "Application running and authentication required"
+                sudo docker ps
+                exit 0
+              fi
+
+              sleep 2
+
+            done
+
+            echo "===== DEPLOYMENT FAILED ====="
+
+            sudo docker logs --tail 100 tickets-app
+
+            exit 1

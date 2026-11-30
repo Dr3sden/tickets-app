@@ -1,24 +1,28 @@
 package com.duocuc.tickets_app.service;
 
+import com.duocuc.tickets_app.model.TicketData;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.UUID;
 
 @Service
 public class TicketEfsService {
+    private final Path efsPath;
 
-    private final String EFS_PATH = "/app/efs";
+    public TicketEfsService(@Value("${app.efs.path}") String ruta) {
+        this.efsPath = Path.of(ruta).toAbsolutePath().normalize();
+    }
 
-    public String generarTicketEnEfs(String eventoId, String usuarioId, String contenido) throws IOException {
-        Path directorio = Paths.get(EFS_PATH, "evento_" + eventoId, "usuario_" + usuarioId);
-        if (!Files.exists(directorio)) {
-            Files.createDirectories(directorio);
-        }
-        String nombreArchivo = "ticket_" + System.currentTimeMillis() + ".txt";
-        Path archivo = directorio.resolve(nombreArchivo);
-        Files.writeString(archivo, contenido);
-        return archivo.toString();
+    public Path generarTicketEnEfs(TicketData ticket) throws IOException {
+        Path directorio = efsPath.resolve("evento_" + ticket.eventoId())
+                .resolve("usuario_" + ticket.usuarioId());
+        Files.createDirectories(directorio);
+        Path archivo = directorio.resolve("ticket_" + UUID.randomUUID() + ".txt");
+        return Files.writeString(archivo, ticket.aTexto(), StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.WRITE);
     }
 }

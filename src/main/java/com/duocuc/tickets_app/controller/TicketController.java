@@ -1,81 +1,80 @@
 package com.duocuc.tickets_app.controller;
 
-import com.duocuc.tickets_app.service.S3Service;
-import com.duocuc.tickets_app.service.TicketEfsService;
-import org.springframework.http.ResponseEntity;
+import com.duocuc.tickets_app.service.TicketService;
+import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
-
-import java.io.File;
+import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/tickets")
 public class TicketController {
+    private final TicketService tickets;
 
-    private final TicketEfsService efsService;
-    private final S3Service s3Service;
-
-    public TicketController(TicketEfsService efsService, S3Service s3Service) {
-        this.efsService = efsService;
-        this.s3Service = s3Service;
+    public TicketController(TicketService tickets) {
+        this.tickets = tickets;
     }
 
-    @GetMapping("/generar")
-    public ResponseEntity<String> generarYSubir(
-            @RequestParam String eventoId,
-            @RequestParam String usuarioId) throws IOException {
+    @PostMapping("/generar")
+    public ResponseEntity<?> generar(@RequestParam String eventoId, @RequestParam String usuarioId,
+            @RequestParam(defaultValue = "RESERVADO") String estado,
+            @RequestParam(defaultValue = "0") long precio,
+            @RequestParam(defaultValue = "Entrada general") String detalle) throws IOException {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(tickets.generar(eventoId, usuarioId, estado, precio, detalle));
+    }
 
-        String contenido = "Ticket para evento: " + eventoId + " - Usuario: " + usuarioId
-                + "\nFecha: " + java.time.LocalDateTime.now();
-        String rutaEfs = efsService.generarTicketEnEfs(eventoId, usuarioId, contenido);
-
-        File archivo = new File(rutaEfs);
-        String keyS3 = "eventos/" + eventoId + "/" + usuarioId + "/" + archivo.getName();
-        s3Service.subirArchivo(keyS3, archivo);
-
-        return ResponseEntity.ok("Ticket generado en EFS y subido a S3: " + keyS3);
+    @PostMapping(value = "/subir", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> subir(@RequestParam String eventoId, @RequestParam String usuarioId,
+            @RequestParam MultipartFile archivo) throws IOException {
+        return ResponseEntity.status(HttpStatus.CREATED).body(tickets.subir(eventoId, usuarioId, archivo));
     }
 
     @GetMapping("/descargar")
     public ResponseEntity<byte[]> descargar(@RequestParam String keyS3) {
-        byte[] contenido = s3Service.descargarArchivo(keyS3);
-        return ResponseEntity.ok()
-                .header("Content-Disposition", "attachment; filename=ticket.txt")
-                .body(contenido);
+        byte[] contenido = tickets.descargar(keyS3);
+        return adjunto(contenido, keyS3.substring(keyS3.lastIndexOf('/') + 1), "text/plain; charset=UTF-8");
+    }
+
+    @GetMapping("/descargar/usuario")
+    public ResponseEntity<byte[]> descargarUsuario(@RequestParam String usuarioId) throws IOException {
+        return adjunto(tickets.descargarPorUsuario(usuarioId), "tickets_" + usuarioId + ".zip", "application/zip");
+    }
+
+    @GetMapping("/descargar/evento")
+    public ResponseEntity<byte[]> descargarEvento(@RequestParam String eventoId) throws IOException {
+        return adjunto(tickets.descargarPorEvento(eventoId), "tickets_" + eventoId + ".zip", "application/zip");
     }
 
     @PutMapping("/modificar")
-    public ResponseEntity<String> modificar(
-            @RequestParam String eventoId,
-            @RequestParam String usuarioId,
-            @RequestParam String nombreArchivo,
-            @RequestParam String nuevoContenido) throws IOException {
-
-        String rutaEfs = efsService.generarTicketEnEfs(eventoId, usuarioId, nuevoContenido);
-        File archivo = new File(rutaEfs);
-        String keyS3 = "eventos/" + eventoId + "/" + usuarioId + "/" + nombreArchivo;
-        s3Service.subirArchivo(keyS3, archivo);
-        return ResponseEntity.ok("Ticket modificado en S3: " + keyS3);
+    public ResponseEntity<?> modificar(@RequestParam String eventoId, @RequestParam String usuarioId,
+            @RequestParam String nombreArchivo, @RequestParam(required = false) String estado,
+            @RequestParam(required = false) Long precio, @RequestParam(required = false) String detalle)
+            throws IOException {
+        return ResponseEntity.ok(tickets.modificar(eventoId, usuarioId, nombreArchivo, estado, precio, detalle));
     }
 
     @DeleteMapping("/eliminar")
-    public ResponseEntity<String> eliminar(@RequestParam String keyS3) {
-        s3Service.eliminarArchivo(keyS3);
-        return ResponseEntity.ok("Ticket eliminado: " + keyS3);
+    public ResponseEntity<?> eliminar(@RequestParam String keyS3) {
+        tickets.eliminar(keyS3);
+        return ResponseEntity.ok(Map.of("mensaje", "Ticket eliminado", "keyS3", keyS3));
     }
 
     @GetMapping("/historial")
-    public ResponseEntity<List<String>> historial(
-            @RequestParam String eventoId,
-            @RequestParam String usuarioId) {
-        String prefijo = "eventos/" + eventoId + "/" + usuarioId + "/";
-        return ResponseEntity.ok(s3Service.listarArchivos(prefijo));
+    public List<String> historial(@RequestParam String eventoId, @RequestParam String usuarioId) {
+        return tickets.historial(eventoId, usuarioId);
     }
 
     @GetMapping("/estadisticas")
-    public ResponseEntity<String> estadisticas(@RequestParam String eventoId) {
-        List<String> archivos = s3Service.listarArchivos("eventos/" + eventoId + "/");
-        return ResponseEntity.ok("Evento " + eventoId + " tiene " + archivos.size() + " tickets vendidos");
+    public Map<String, Object> estadisticas(@RequestParam String eventoId) {
+        return tickets.estadisticas(eventoId);
+    }
+
+    private ResponseEntity<byte[]> adjunto(byte[] bytes, String nombre, String tipo) {
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(tipo))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + nombre + "\"")
+                .body(bytes);
     }
 }

@@ -31,3 +31,18 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# Configuracion local y credenciales
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+.aws/
+secrets/
+storage/
+*.log
+*.pfx
+*.ppk
+*.jks

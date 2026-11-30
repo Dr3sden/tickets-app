@@ -1,58 +1,59 @@
 package com.duocuc.tickets_app.service;
 
+import com.duocuc.tickets_app.model.TicketData;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.*;
-
-import java.io.File;
+import java.nio.file.Path;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Service
 public class S3Service {
-
     private final S3Client s3Client;
-    @Value("${aws.bucket}")
-    private String bucketName;
+    private final String bucket;
 
-    public S3Service(S3Client s3Client) {
+    public S3Service(S3Client s3Client, @Value("${aws.bucket}") String bucket) {
         this.s3Client = s3Client;
+        this.bucket = bucket;
     }
 
-    public void subirArchivo(String keyS3, File archivo) {
-        PutObjectRequest request = PutObjectRequest.builder()
-                .bucket(bucketName)
-                .key(keyS3)
-                .build();
-        s3Client.putObject(request, RequestBody.fromFile(archivo));
+    public void subirArchivo(String key, Path archivo) {
+        s3Client.putObject(putRequest(key), RequestBody.fromFile(archivo));
     }
 
-    public byte[] descargarArchivo(String keyS3) {
-        GetObjectRequest request = GetObjectRequest.builder()
-                .bucket(bucketName)
-                .key(keyS3)
-                .build();
-        return s3Client.getObjectAsBytes(request).asByteArray();
+    public void subirArchivo(String key, byte[] contenido) {
+        s3Client.putObject(putRequest(key), RequestBody.fromBytes(contenido));
     }
 
-    public void eliminarArchivo(String keyS3) {
-        DeleteObjectRequest request = DeleteObjectRequest.builder()
-                .bucket(bucketName)
-                .key(keyS3)
-                .build();
-        s3Client.deleteObject(request);
+    private PutObjectRequest putRequest(String key) {
+        return PutObjectRequest.builder().bucket(bucket).key(key)
+                .contentType("text/plain; charset=UTF-8").build();
+    }
+
+    public byte[] descargarArchivo(String key) {
+        return s3Client.getObjectAsBytes(GetObjectRequest.builder()
+                .bucket(bucket).key(key).build()).asByteArray();
+    }
+
+    public boolean existeArchivo(String key) {
+        try {
+            s3Client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build());
+            return true;
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) return false;
+            throw e;
+        }
+    }
+
+    public void eliminarArchivo(String key) {
+        s3Client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
     }
 
     public List<String> listarArchivos(String prefijo) {
-        ListObjectsV2Request request = ListObjectsV2Request.builder()
-                .bucket(bucketName)
-                .prefix(prefijo)
-                .build();
-        return s3Client.listObjectsV2(request).contents()
-                .stream()
-                .map(S3Object::key)
-                .collect(Collectors.toList());
+        return s3Client.listObjectsV2Paginator(ListObjectsV2Request.builder()
+                        .bucket(bucket).prefix(prefijo).build()).contents().stream()
+                .map(S3Object::key).filter(TicketData::keyValida).sorted().toList();
     }
 }
