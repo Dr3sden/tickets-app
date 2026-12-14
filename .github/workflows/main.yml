@@ -1,5 +1,4 @@
-
-name: Build and Deploy Tickets App S6
+name: Build and Deploy Tickets App S8
 
 on:
   push:
@@ -49,9 +48,13 @@ jobs:
           AZURE_API_CLIENT_ID: ${{ secrets.AZURE_API_CLIENT_ID }}
           AZURE_POSTMAN_CLIENT_ID: ${{ secrets.AZURE_POSTMAN_CLIENT_ID }}
           AZURE_ALLOWED_USER_ID: ${{ secrets.AZURE_ALLOWED_USER_ID }}
+          AZURE_READER_USER_ID: ${{ secrets.AZURE_READER_USER_ID }}
           AZURE_B2C_DOMAIN: ${{ secrets.AZURE_B2C_DOMAIN }}
           AZURE_B2C_TENANT_DOMAIN: ${{ secrets.AZURE_B2C_TENANT_DOMAIN }}
           AZURE_B2C_POLICY: ${{ secrets.AZURE_B2C_POLICY }}
+
+          RABBITMQ_PASSWORD: ${{ secrets.RABBITMQ_PASSWORD }}
+          ORACLE_DB_PASSWORD: ${{ secrets.ORACLE_DB_PASSWORD }}
 
           IMAGE_TAG: ${{ github.sha }}
 
@@ -63,7 +66,7 @@ jobs:
 
           command_timeout: 15m
 
-          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,AWS_BUCKET,AZURE_TENANT_ID,AZURE_API_CLIENT_ID,AZURE_POSTMAN_CLIENT_ID,AZURE_ALLOWED_USER_ID,AZURE_B2C_DOMAIN,AZURE_B2C_TENANT_DOMAIN,AZURE_B2C_POLICY,IMAGE_TAG
+          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,AWS_BUCKET,AZURE_TENANT_ID,AZURE_API_CLIENT_ID,AZURE_POSTMAN_CLIENT_ID,AZURE_ALLOWED_USER_ID,AZURE_READER_USER_ID,AZURE_B2C_DOMAIN,AZURE_B2C_TENANT_DOMAIN,AZURE_B2C_POLICY,RABBITMQ_PASSWORD,ORACLE_DB_PASSWORD,IMAGE_TAG
 
           script: |
             set -eu
@@ -77,9 +80,12 @@ jobs:
             test -n "$AZURE_API_CLIENT_ID"
             test -n "$AZURE_POSTMAN_CLIENT_ID"
             test -n "$AZURE_ALLOWED_USER_ID"
+            test -n "$AZURE_READER_USER_ID"
             test -n "$AZURE_B2C_DOMAIN"
             test -n "$AZURE_B2C_TENANT_DOMAIN"
             test -n "$AZURE_B2C_POLICY"
+            test -n "$RABBITMQ_PASSWORD"
+            test -n "$ORACLE_DB_PASSWORD"
 
             echo "===== VERIFY EFS ====="
 
@@ -96,6 +102,22 @@ jobs:
             aws sts get-caller-identity
             aws s3 ls "s3://$AWS_BUCKET/"
 
+            echo "===== VERIFY DOCKER NETWORK ====="
+
+            sudo docker network inspect tickets-network > /dev/null
+
+            echo "===== VERIFY RABBITMQ ====="
+
+            sudo docker exec rabbitmq rabbitmq-diagnostics -q ping
+
+            sudo docker exec rabbitmq rabbitmqctl list_queues name durable messages
+
+            echo "===== VERIFY ORACLE WALLET ====="
+
+            sudo test -f /opt/oracle/wallet/tnsnames.ora
+            sudo test -f /opt/oracle/wallet/sqlnet.ora
+            sudo test -f /opt/oracle/wallet/cwallet.sso
+
             echo "===== DOWNLOAD DOCKER IMAGE ====="
 
             printf '%s\n' "$DOCKERHUB_TOKEN" | \
@@ -106,13 +128,14 @@ jobs:
             sudo docker pull "$IMAGE"
             sudo docker logout
 
-            echo "===== VERIFY EFS PERMISSIONS ====="
+            echo "===== VERIFY EFS AND WALLET PERMISSIONS ====="
 
             sudo docker run --rm \
               --entrypoint sh \
               --mount type=bind,source=/mnt/efs/tickets-s6,target=/app/efs \
+              --mount type=bind,source=/opt/oracle/wallet,target=/opt/oracle/wallet,readonly \
               "$IMAGE" \
-              -c 'test -w /app/efs'
+              -c 'test -w /app/efs && test -r /opt/oracle/wallet/tnsnames.ora && test -r /opt/oracle/wallet/sqlnet.ora && test -r /opt/oracle/wallet/cwallet.sso'
 
             echo "===== REMOVE PREVIOUS CONTAINER ====="
 
@@ -120,13 +143,15 @@ jobs:
 
             echo "===== START TICKETS APP ====="
 
-            sudo --preserve-env=AWS_BUCKET,AZURE_TENANT_ID,AZURE_API_CLIENT_ID,AZURE_POSTMAN_CLIENT_ID,AZURE_ALLOWED_USER_ID,AZURE_B2C_DOMAIN,AZURE_B2C_TENANT_DOMAIN,AZURE_B2C_POLICY \
+            sudo --preserve-env=AWS_BUCKET,AZURE_TENANT_ID,AZURE_API_CLIENT_ID,AZURE_POSTMAN_CLIENT_ID,AZURE_ALLOWED_USER_ID,AZURE_READER_USER_ID,AZURE_B2C_DOMAIN,AZURE_B2C_TENANT_DOMAIN,AZURE_B2C_POLICY,RABBITMQ_PASSWORD,ORACLE_DB_PASSWORD \
               docker run -d \
               --name tickets-app \
               --restart unless-stopped \
+              --network tickets-network \
               -p 8080:8080 \
               --memory=512m \
               --mount type=bind,source=/mnt/efs/tickets-s6,target=/app/efs \
+              --mount type=bind,source=/opt/oracle/wallet,target=/opt/oracle/wallet,readonly \
               -e AWS_REGION=us-east-1 \
               -e AWS_BUCKET \
               -e EFS_PATH=/app/efs \
@@ -134,14 +159,22 @@ jobs:
               -e AZURE_API_CLIENT_ID \
               -e AZURE_POSTMAN_CLIENT_ID \
               -e AZURE_ALLOWED_USER_ID \
+              -e AZURE_READER_USER_ID \
               -e AZURE_B2C_DOMAIN \
               -e AZURE_B2C_TENANT_DOMAIN \
               -e AZURE_B2C_POLICY \
+              -e RABBITMQ_HOST=rabbitmq \
+              -e RABBITMQ_PORT=5672 \
+              -e RABBITMQ_USER=tickets \
+              -e RABBITMQ_PASSWORD \
+              -e ORACLE_DB_USER=ADMIN \
+              -e ORACLE_DB_PASSWORD \
+              -e 'ORACLE_JDBC_URL=jdbc:oracle:thin:@ticketsdb_low?TNS_ADMIN=/opt/oracle/wallet' \
               "$IMAGE"
 
             echo "===== VERIFY APPLICATION ====="
 
-            for i in $(seq 1 45); do
+            for i in $(seq 1 60); do
 
               CODE=$(curl -s --max-time 3 \
                 -o /dev/null \

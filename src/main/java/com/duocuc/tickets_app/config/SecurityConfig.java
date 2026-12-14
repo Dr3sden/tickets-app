@@ -1,26 +1,28 @@
-
 package com.duocuc.tickets_app.config;
 
 import jakarta.servlet.DispatcherType;
-
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.SecurityFilterChain;
 
-import static org.springframework.security.config.Customizer.withDefaults;
+import java.util.List;
 
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
 
-    @Value("${app.security.allowed-user-id}")
-    private String allowedUserId;
+    @Value("${app.security.admin-user-id}")
+    private String adminUserId;
+
+    @Value("${app.security.reader-user-id}")
+    private String readerUserId;
 
     @Value("${app.security.allowed-client-id}")
     private String allowedClientId;
@@ -44,40 +46,72 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ERROR)
                         .permitAll()
 
-                        .requestMatchers("/api/tickets/**")
-                        .access((authentication, context) -> {
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/tickets/descargar",
+                                "/api/tickets/descargar/usuario",
+                                "/api/tickets/descargar/evento")
+                        .hasRole("LECTOR")
 
-                            if (!(authentication.get()
-                                    instanceof JwtAuthenticationToken jwt)) {
-                                return new AuthorizationDecision(false);
-                            }
+                        .requestMatchers(HttpMethod.POST,
+                                "/api/tickets/generar",
+                                "/api/tickets/subir",
+                                "/api/tickets/procesar")
+                        .hasRole("ADMIN")
 
-                            boolean validScope = jwt.getAuthorities()
-                                    .stream()
-                                    .anyMatch(authority ->
-                                            authority.getAuthority()
-                                                    .equals("SCOPE_Tickets.Access"));
+                        .requestMatchers(HttpMethod.PUT,
+                                "/api/tickets/modificar")
+                        .hasRole("ADMIN")
 
-                            boolean validUser = allowedUserId.equals(
-                                    jwt.getToken().getClaimAsString("oid"));
+                        .requestMatchers(HttpMethod.DELETE,
+                                "/api/tickets/eliminar")
+                        .hasRole("ADMIN")
 
-                            boolean validClient = allowedClientId.equals(
-                                    jwt.getToken().getClaimAsString("azp"));
-
-                            boolean validPolicy = allowedPolicy.equalsIgnoreCase(
-                                    jwt.getToken().getClaimAsString("tfp"));
-
-                            return new AuthorizationDecision(
-                                    validScope
-                                    && validUser
-                                    && validClient
-                                    && validPolicy);
-                        })
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/tickets/historial",
+                                "/api/tickets/estadisticas")
+                        .hasRole("ADMIN")
 
                         .anyRequest().denyAll())
 
-                .oauth2ResourceServer(oauth2 ->
-                        oauth2.jwt(withDefaults()))
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(token -> {
+
+                            String oid = token.getClaimAsString("oid");
+                            String azp = token.getClaimAsString("azp");
+                            String tfp = token.getClaimAsString("tfp");
+                            String scope = token.getClaimAsString("scp");
+
+                            boolean validScope = scope != null
+                                    && List.of(scope.split("\\s+"))
+                                    .contains("Tickets.Access");
+
+                            boolean validClient = allowedClientId.equals(azp);
+
+                            boolean validPolicy = allowedPolicy
+                                    .equalsIgnoreCase(tfp);
+
+                            if (!validScope || !validClient || !validPolicy) {
+                                return new JwtAuthenticationToken(
+                                        token, List.of());
+                            }
+
+                            if (adminUserId.equals(oid)) {
+                                return new JwtAuthenticationToken(
+                                        token,
+                                        List.of(new SimpleGrantedAuthority(
+                                                "ROLE_ADMIN")));
+                            }
+
+                            if (readerUserId.equals(oid)) {
+                                return new JwtAuthenticationToken(
+                                        token,
+                                        List.of(new SimpleGrantedAuthority(
+                                                "ROLE_LECTOR")));
+                            }
+
+                            return new JwtAuthenticationToken(
+                                    token, List.of());
+                        })))
 
                 .build();
     }

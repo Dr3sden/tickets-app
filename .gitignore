@@ -46,3 +46,11 @@ storage/
 *.pfx
 *.ppk
 *.jks
+
+# Oracle Autonomous Database Wallet
+*.sso
+Wallet_*.zip
+wallet/
+tnsnames.ora
+sqlnet.ora
+ojdbc.properties
